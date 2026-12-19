@@ -74,6 +74,7 @@ def serving_chat(model, path, config, tokenizer, server_args, is_multimodal):
     tokenizer_manager = SimpleNamespace(
         tokenizer=tokenizer,
         processor=None,
+        mm_processor=None,
         server_args=server_args,
         served_model_name=server_args.served_model_name,
         model_path=path,
@@ -129,6 +130,10 @@ def generate(fixture_path):
         server_args,
         fixture.get("multimodal", False),
     )
+    # The Python template that renders the checkpoint's own chat template, if any,
+    # and the apply_chat_template it installed on the tokenizer.
+    python_template = server.template_manager.python_chat_template
+    python_apply_chat_template = tok.apply_chat_template
     # What the processor reads from config.json.
     fixture["config"] = {
         key: config[key] for key in ("model_type", "architectures") if key in config
@@ -167,6 +172,17 @@ def generate(fixture_path):
             server.template_manager._jinja_template_content_format = (
                 detect_jinja_template_content_format(template)
             )
+            if python_template is not None:
+                # A server started with another template renders it through Jinja.
+                custom = "chat_template" in case
+                server.template_manager._python_chat_template = (
+                    None if custom else python_template
+                )
+                tok.apply_chat_template = (
+                    tok._sglang_jinja_apply_chat_template
+                    if custom
+                    else python_apply_chat_template
+                )
         server.default_chat_template_kwargs = case.get("default_chat_template_kwargs")
         server.tokenizer_manager.model_config.is_multimodal = fixture.get(
             "multimodal", False
