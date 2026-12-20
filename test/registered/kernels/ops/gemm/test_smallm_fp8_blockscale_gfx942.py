@@ -126,6 +126,24 @@ class TestSmallMFp8BlockscaleGfx942(CustomTestCase):
                             out, _default(x, wq, ws), f"{n=} {k=} {m=} {lo=}"
                         )
 
+    def test_minimax_decode_steps_it_serves(self):
+        """With a DSpark block of 7, MiniMax-M3.1-Flash at TP4 decodes 8 rows a
+        request and its draft 7: up to how many requests each layer is served, and
+        no further. A row's max M changed, o_proj's too, moves that silently."""
+        for (n, k), rows, requests in (
+            ((2560, 6144), 8, 3),  # fused_qkv_index_proj
+            ((6144, 2048), 8, 2),  # o_proj
+            ((1536, 6144), 8, 6),  # shared expert gate_up_proj
+            ((6144, 768), 8, 4),  # shared expert down_proj
+            ((6144, 3072), 8, 2),  # dense MLP down_proj
+            ((2304, 6144), 7, 4),  # draft qkv_proj
+        ):
+            _, wq, ws = _w(n, k)
+            served = B.try_smallm_fp8_bs_linear(_x(rows * requests, k), wq, ws)
+            self.assertIsNotNone(served, f"{n=} {k=} {requests=}")
+            beyond = B.try_smallm_fp8_bs_linear(_x(rows * (requests + 1), k), wq, ws)
+            self.assertIsNone(beyond, f"{n=} {k=} {requests=}")
+
     def _check_cells(self, cases):
         for (n, k), m in (
             ((2048, 2048), 3),

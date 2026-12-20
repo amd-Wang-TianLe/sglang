@@ -28,6 +28,12 @@ SHAPES = {
     (128, 6144): (64, 1, 16),  # DSA indexer wk
     (3072, 6144): (24, 1, 16),  # dense MLP gate_up_proj
     (6144, 1536): (24, 2, 12),  # dense MLP down_proj
+    # MiniMax-M3.1-Flash, one TP4 rank; its o_proj is the (6144, 2048) row above
+    (2560, 6144): (24, 1, 16),  # fused_qkv_index_proj
+    (1536, 6144): (48, 1, 16),  # shared expert gate_up_proj
+    (6144, 768): (32, 2, 6),  # shared expert down_proj
+    (6144, 3072): (16, 2, 12),  # dense MLP and DSpark draft down_proj
+    (2304, 6144): (32, 1, 16),  # DSpark draft qkv_proj
 }
 _mod = None
 _fns = {}
