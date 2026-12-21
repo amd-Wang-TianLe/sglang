@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import torch
 
@@ -38,6 +38,39 @@ class TestRequiredSpecTpSync(unittest.TestCase):
                     group.broadcast.assert_called_once_with(values, src=0)
                 else:
                     group.broadcast.assert_not_called()
+
+
+class TestSpecTpSyncGroupAll(unittest.TestCase):
+    def _sync(self, *, world_size: int, spec: str):
+        group = SimpleNamespace(
+            world_size=world_size, rank_in_group=0, cpu_group="cpu-group"
+        )
+        with envs.SGLANG_SPEC_TP_SYNC.override(spec):
+            return SpecTpSync(group), group
+
+    def test_one_rank_without_it_decides_for_the_group(self):
+        sync, group = self._sync(world_size=4, spec="init")
+
+        def all_reduce(tensor, *, op, group):
+            self.assertIs(op, torch.distributed.ReduceOp.MIN)
+            self.assertEqual(group, "cpu-group")
+            tensor.fill_(0)
+
+        with patch.object(torch.distributed, "all_reduce", side_effect=all_reduce):
+            self.assertIs(
+                sync.group_all(SpecTpSyncSite.DSPARK_MEM, True, group=group), False
+            )
+
+    def test_keeps_the_local_flag_without_a_group_or_with_the_site_off(self):
+        for world_size, spec in ((1, "init"), (4, "off")):
+            with self.subTest(world_size=world_size, spec=spec):
+                sync, group = self._sync(world_size=world_size, spec=spec)
+                with patch.object(torch.distributed, "all_reduce") as all_reduce:
+                    self.assertIs(
+                        sync.group_all(SpecTpSyncSite.DSPARK_MEM, True, group=group),
+                        True,
+                    )
+                all_reduce.assert_not_called()
 
 
 if __name__ == "__main__":
