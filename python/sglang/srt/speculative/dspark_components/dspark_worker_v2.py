@@ -773,23 +773,7 @@ class DSparkWorkerV2(BaseSpecWorker):
             group=self._draft_graph_group,
         )
         if is_cuda_alike() and capture_decode_cuda_graph and available_mem < 1.0:
-            # gfx942 skips the gate: the driver's figure rounds every buffer up to 2 MB,
-            # so it reads under 1 GB while the capture still fits:
-            # 0.15-0.26 GB at decode bs 2-4 on MiniMax-M3.1; bs 8-32 went through too.
-            if not is_gfx942_supported():
-                capture_decode_cuda_graph = False
-                logger.warning(
-                    "Disable DSpark draft cuda graph because only %.2f GB GPU "
-                    "memory is available after target backend initialization.",
-                    available_mem,
-                )
-            else:
-                logger.info(
-                    "Capture DSpark draft cuda graph with %.2f GB GPU memory "
-                    "available after target backend initialization "
-                    "(free-memory gate not applied on gfx942).",
-                    available_mem,
-                )
+            capture_decode_cuda_graph = self._fits_below_memory_gate(available_mem)
         with draft_pp_context(), self._draft_context():
             if capture_decode_cuda_graph:
                 # Keep the draft model graph enabled when folded proposal is
@@ -808,6 +792,32 @@ class DSparkWorkerV2(BaseSpecWorker):
             self._draft_worker.init_cuda_graphs(
                 capture_decode_cuda_graph=capture_decode_cuda_graph
             )
+
+    def _fits_below_memory_gate(self, available_mem: float) -> bool:
+        if is_gfx942_supported():
+            # The target's decode graphs for the same batch sizes bound the draft's:
+            # 0.23 / 0.41 GB against 0.14 / 0.25 GB at decode bs 2 / 4 on MiniMax-M3.1.
+            target_usage = self.target_worker.graph_memory_usage
+            target_capture_mem = self._tp_sync.group_max(
+                SpecTpSyncSite.DSPARK_MEM,
+                target_usage["target_verify"] + target_usage["decode"],
+                group=self._draft_graph_group,
+            )
+            if 0 < target_capture_mem <= available_mem:
+                logger.info(
+                    "Capture DSpark draft cuda graph with %.2f GB GPU memory "
+                    "available after target backend initialization: the target's "
+                    "decode graphs took %.2f GB.",
+                    available_mem,
+                    target_capture_mem,
+                )
+                return True
+        logger.warning(
+            "Disable DSpark draft cuda graph because only %.2f GB GPU "
+            "memory is available after target backend initialization.",
+            available_mem,
+        )
+        return False
 
     def _maybe_build_draft_sampler(self):
         return maybe_build_draft_sampler(

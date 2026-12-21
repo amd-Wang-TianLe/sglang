@@ -161,3 +161,13 @@ class SpecTpSync:
             distributed=distributed,
             cpu_group=group.cpu_group if distributed else None,
         )
+
+    def group_max(self, site: SpecTpSyncSite, value: float, *, group) -> float:
+        """``value``, raised to the group maximum when ``site`` is on."""
+        if not self.enabled(site) or group.world_size <= 1:
+            return value
+        tensor = torch.tensor(value, dtype=torch.float32)
+        torch.distributed.all_reduce(
+            tensor, op=torch.distributed.ReduceOp.MAX, group=group.cpu_group
+        )
+        return tensor.item()

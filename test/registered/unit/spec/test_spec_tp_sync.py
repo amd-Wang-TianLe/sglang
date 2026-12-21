@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import torch
 
@@ -38,6 +38,36 @@ class TestRequiredSpecTpSync(unittest.TestCase):
                     group.broadcast.assert_called_once_with(values, src=0)
                 else:
                     group.broadcast.assert_not_called()
+
+
+class TestSpecTpSyncGroupMax(unittest.TestCase):
+    def _sync(self, *, world_size: int, spec: str):
+        group = SimpleNamespace(
+            world_size=world_size, rank_in_group=0, cpu_group="cpu-group"
+        )
+        with envs.SGLANG_SPEC_TP_SYNC.override(spec):
+            return SpecTpSync(group), group
+
+    def test_reduces_over_the_cpu_group_when_the_site_is_on(self):
+        sync, group = self._sync(world_size=4, spec="init")
+
+        def all_reduce(tensor, *, op, group):
+            self.assertIs(op, torch.distributed.ReduceOp.MAX)
+            self.assertEqual(group, "cpu-group")
+            tensor.fill_(0.6)
+
+        with patch.object(torch.distributed, "all_reduce", side_effect=all_reduce):
+            value = sync.group_max(SpecTpSyncSite.DSPARK_MEM, 0.41, group=group)
+        self.assertAlmostEqual(value, 0.6, places=6)
+
+    def test_keeps_the_local_value_without_a_group_or_with_the_site_off(self):
+        for world_size, spec in ((1, "init"), (4, "off")):
+            with self.subTest(world_size=world_size, spec=spec):
+                sync, group = self._sync(world_size=world_size, spec=spec)
+                with patch.object(torch.distributed, "all_reduce") as all_reduce:
+                    value = sync.group_max(SpecTpSyncSite.DSPARK_MEM, 0.41, group=group)
+                self.assertEqual(value, 0.41)
+                all_reduce.assert_not_called()
 
 
 if __name__ == "__main__":
