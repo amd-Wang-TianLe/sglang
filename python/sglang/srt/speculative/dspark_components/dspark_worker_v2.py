@@ -175,6 +175,17 @@ def _validate_dp_deepep_draft(draft_spec: DraftParallelSpec) -> None:
         )
 
 
+def _can_allocate(device: str, num_bytes: int) -> bool:
+    try:
+        probe = torch.zeros(num_bytes, dtype=torch.uint8, device=device)
+    except torch.OutOfMemoryError:
+        return False
+    del probe
+    # The graph pool cannot take blocks the default pool keeps cached.
+    torch.cuda.empty_cache()
+    return True
+
+
 class DSparkWorkerV2(BaseSpecWorker):
     """Non-last PP stages run only the target; draft state belongs to the last stage."""
 
@@ -762,6 +773,28 @@ class DSparkWorkerV2(BaseSpecWorker):
             "update_mamba_state_after_mtp_verify",
         )
 
+    def _fits_below_memory_gate(self, available_mem: float) -> bool:
+        # gfx942: the driver's free figure counts each buffer rounded up to 2 MB, so it
+        # reads low after thousands of captured graphs; allocating the gate's 1 GB tells.
+        if is_gfx942_supported() and self._tp_sync.group_all(
+            SpecTpSyncSite.DSPARK_MEM,
+            _can_allocate(self.device, 1 << 30),
+            group=self._draft_graph_group,
+        ):
+            logger.info(
+                "Capture DSpark draft cuda graph: %.2f GB GPU memory is reported "
+                "available after target backend initialization, and 1 GB could "
+                "be allocated.",
+                available_mem,
+            )
+            return True
+        logger.warning(
+            "Disable DSpark draft cuda graph because only %.2f GB GPU "
+            "memory is available after target backend initialization.",
+            available_mem,
+        )
+        return False
+
     def init_cuda_graphs(self):
         if not self._hosts_draft:
             return
@@ -773,23 +806,7 @@ class DSparkWorkerV2(BaseSpecWorker):
             group=self._draft_graph_group,
         )
         if is_cuda_alike() and capture_decode_cuda_graph and available_mem < 1.0:
-            # gfx942 skips the gate: the driver's figure rounds every buffer up to 2 MB,
-            # so it reads under 1 GB while the capture still fits:
-            # 0.15-0.26 GB at decode bs 2-4 on MiniMax-M3.1; bs 8-32 went through too.
-            if not is_gfx942_supported():
-                capture_decode_cuda_graph = False
-                logger.warning(
-                    "Disable DSpark draft cuda graph because only %.2f GB GPU "
-                    "memory is available after target backend initialization.",
-                    available_mem,
-                )
-            else:
-                logger.info(
-                    "Capture DSpark draft cuda graph with %.2f GB GPU memory "
-                    "available after target backend initialization "
-                    "(free-memory gate not applied on gfx942).",
-                    available_mem,
-                )
+            capture_decode_cuda_graph = self._fits_below_memory_gate(available_mem)
         with draft_pp_context(), self._draft_context():
             if capture_decode_cuda_graph:
                 # Keep the draft model graph enabled when folded proposal is
